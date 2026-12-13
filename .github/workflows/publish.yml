@@ -1,0 +1,37 @@
+name: Publish to Comfy Registry
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [pyproject.toml]
+permissions:
+  contents: read
+concurrency:
+  group: comfy-registry
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check version change
+        id: version
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, tomllib
+          def version(data):
+              return tomllib.loads(data)["project"]["version"]
+          current = version(open("pyproject.toml").read())
+          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or current != version(subprocess.check_output(["git", "show", "HEAD^:pyproject.toml"], text=True)):
+              with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                  print("publish=true", file=out)
+          PY
+      - uses: Comfy-Org/publish-node-action@d2366e7abb6ab16f3bb03e3520ae25c8cf749bc9
+        if: steps.version.outputs.publish == 'true'
+        with:
+          skip_checkout: 'true'
+          personal_access_token: ${{ secrets.REGISTRY_ACCESS_TOKEN }}
