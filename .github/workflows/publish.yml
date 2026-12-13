@@ -14,21 +14,39 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Check version change
         id: version
+        env:
+          BEFORE: ${{ github.event.before }}
         run: |
           python3 - <<'PY'
           import os, subprocess, tomllib
           def version(data):
               return tomllib.loads(data)["project"]["version"]
+          import urllib.request, urllib.error, json, zipfile, io, pathlib
           current = version(open("pyproject.toml").read())
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or current != version(subprocess.check_output(["git", "show", "HEAD^:pyproject.toml"], text=True)):
+          if os.environ["GITHUB_EVENT_NAME"] == "push":
+              before = os.environ["BEFORE"]
+              if set(before) != {"0"} and current == version(subprocess.check_output(["git", "show", before + ":pyproject.toml"], text=True)):
+                  raise SystemExit(0)
+          url = f"https://api.comfy.org/nodes/comfyui-prompt-enhancer-suite/versions/{current}"
+          try:
+              data = json.load(urllib.request.urlopen(url, timeout=30))
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  raise
               with open(os.environ["GITHUB_OUTPUT"], "a") as out:
                   print("publish=true", file=out)
+          else:
+              archive = zipfile.ZipFile(io.BytesIO(urllib.request.urlopen(data["downloadUrl"], timeout=60).read()))
+              for path in [*pathlib.Path(".").glob("*.py"), pathlib.Path("pyproject.toml")]:
+                  if archive.read(str(path)).replace(b"\r\n", b"\n") != path.read_bytes().replace(b"\r\n", b"\n"):
+                      raise RuntimeError(f"Existing package differs at {path}. Bump the version.")
+              print(current, data["status"], "already uploaded, verified")
           PY
       - uses: Comfy-Org/publish-node-action@d2366e7abb6ab16f3bb03e3520ae25c8cf749bc9
         if: steps.version.outputs.publish == 'true'
