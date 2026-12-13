@@ -1,3 +1,4 @@
+from .voice_design import QwenVoiceDesign
 from .nodes import NODE_CLASS_MAPPINGS, NODE_DISPLAY_NAME_MAPPINGS
 from .qwen_image21_pe import (
     PromptEnhancerReleaseTextEncoder,
@@ -11,6 +12,7 @@ from . import api  # noqa: F401
 
 NODE_CLASS_MAPPINGS = {
     **NODE_CLASS_MAPPINGS,
+    "QwenVoiceDesign": QwenVoiceDesign,
     "QwenImage21PELoaderSafetensors": QwenImage21PELoaderSafetensors,
     "QwenImage21PELoaderGGUF": QwenImage21PELoaderGGUF,
     "QwenImage21PESettings": QwenImage21PESettings,
@@ -20,6 +22,7 @@ NODE_CLASS_MAPPINGS = {
 }
 NODE_DISPLAY_NAME_MAPPINGS = {
     **NODE_DISPLAY_NAME_MAPPINGS,
+    "QwenVoiceDesign": "Qwen 音色设计（文字 / 图像）",
     "QwenImage21PELoaderSafetensors": "Qwen Image 2.1 PE Loader (safetensors)",
     "QwenImage21PELoaderGGUF": "Qwen Image 2.1 PE Loader (GGUF)",
     "QwenImage21PESettings": "Qwen Image 2.1 PE Settings",

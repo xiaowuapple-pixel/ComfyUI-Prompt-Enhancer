@@ -1,5 +1,7 @@
 # Prompt Enhancer
 
+在 **LittleAi ToolBox** 菜单中可找到 H3 Save Image、Release Text Encoder (VRAM)、Qwen 音色设计（文字 / 图像）和 RTX Image Super Resolution (RGBA)。
+
 一个 ComfyUI 提示词增强节点包，覆盖三条线：
 
 - **Qwen Image 2.1**：封装官方 `prompt_rewrite` 工具链（PE-T2I / PE-I2I），把简短需求扩写成 2.1 真正吃的长提示词
@@ -161,11 +163,6 @@ Qwen Image 2.1` 只吃单个字符串，把增强节点的 `Positive Prompt`（�
 一次采样出几张，批内每张的噪声各不相同。参考图只缩放和 VAE 编码一次，所有提示词共用。
 
 另外还有一个通用小工具节点 **Release Text Encoder (VRAM)**：把它串在文本编码之后、采样器之前
-
-还有一个 **Load Image (recursive)**：和官方的「加载图像」一样，但下拉里会列出 `input/` 的**全部子目录**
-（比如粘贴进来的 `pasted/image (64).png`）。以前这个便利是靠改写核心 `LoadImage` 节点实现的，
-而那正是官方 Standards 里"不得干扰其它节点"禁止的做法——现在换成我们自己的节点，官方节点完全不动。
-工作流里把「加载图像」换成它即可，路径不用改。
 
 还有 **RTX Image Super Resolution (RGBA)**：给静止图像做 RTX 超分，**RGB 和 RGBA 都吃**。
 官方的 `RTX Video Super Resolution` 只往引擎里送三通道，所以 Qwen Image 2.1 那种带 alpha 的成图
@@ -384,12 +381,6 @@ Latent Image), so a single prompt can also come back as several different pictur
 Reference images are resized and VAE-encoded once and shared by every prompt.
 
 There is also a small general-purpose node, **Release Text Encoder (VRAM)**. Wire it between the text
-
-And **Load Image (recursive)**: the same as the stock Load Image, except the dropdown covers every
-subfolder of `input/` (pasted files land in `input/pasted/`). That convenience used to come from
-rewriting the core LoadImage node, which is exactly the cross-node interference the registry's
-standards forbid -- it is this pack's own node now, and the core node is left untouched. Swap the
-image node in your workflow for it; the file paths stay the same.
 
 And **RTX Image Super Resolution (RGBA)**: RTX upscaling for stills that takes **RGB and RGBA**. The
 stock `RTX Video Super Resolution` hands the engine three-channel frames only, so a Qwen Image 2.1

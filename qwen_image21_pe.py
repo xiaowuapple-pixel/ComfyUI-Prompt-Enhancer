@@ -1421,7 +1421,7 @@ class PromptEnhancerReleaseTextEncoder:
     RETURN_TYPES = ("CONDITIONING",)
     RETURN_NAMES = ("conditioning",)
     FUNCTION = "release"
-    CATEGORY = "Prompt Enhancer"
+    CATEGORY = "LittleAi ToolBox"
     DESCRIPTION = "Free a text encoder from VRAM after the conditioning exists, so the image model gets the whole card."
 
     def release(self, conditioning, clip):
