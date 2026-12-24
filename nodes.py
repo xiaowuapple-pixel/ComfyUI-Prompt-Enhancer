@@ -511,14 +511,14 @@ def _require_handler(handler, name, model_name):
     return handler
 
 
-def _create_chat_handler(model_name, mmproj_path, enable_thinking=False):
+def _create_chat_handler(model_name, mmproj_path, enable_thinking=False, video_frames=False):
     if _LLAMA_CPP_IMPORT_ERROR is not None:
         raise RuntimeError(_LLAMA_INSTALL_HINT) from _LLAMA_CPP_IMPORT_ERROR
     name = Path(model_name).name.lower()
     family = _gguf_architecture(_resolve_llm_path(model_name)) or name
     common = {
         "clip_model_path": str(mmproj_path),
-        "image_min_tokens": 0,
+        "image_min_tokens": 16 if video_frames else 0,
         "image_max_tokens": 0,
         "verbose": False,
     }
@@ -567,6 +567,7 @@ class _VisionRuntime:
         gpu_layers,
         context_length=DEFAULT_CONTEXT_LENGTH,
         enable_thinking=False,
+        video_frames=False,
     ):
         if _LLAMA_CPP_IMPORT_ERROR is not None:
             raise RuntimeError(_LLAMA_INSTALL_HINT) from _LLAMA_CPP_IMPORT_ERROR
@@ -590,7 +591,7 @@ class _VisionRuntime:
         print(f"[H3 中文提示词] 上下文长度：{n_ctx}")
         print(f"[H3 中文提示词] 思考模式：{'开启' if enable_thinking else '关闭'}")
         try:
-            cls.chat_handler = _create_chat_handler(model_relative_path, mmproj_path, enable_thinking)
+            cls.chat_handler = _create_chat_handler(model_relative_path, mmproj_path, enable_thinking, video_frames)
             cls.llm = Llama(
                 model_path=str(model_path),
                 chat_handler=cls.chat_handler,
@@ -603,7 +604,7 @@ class _VisionRuntime:
             raise
         cls.handler_thinking = bool(enable_thinking)
         cls.signature = cls._signature(
-            model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking
+            model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking, video_frames
         )
         return cls.llm
 
@@ -624,7 +625,7 @@ class _VisionRuntime:
         vision_path = _resolve_llm_path(cls.signature[1])
         if vision_path is None:
             return False
-        handler = _create_chat_handler(cls.signature[0], vision_path, bool(enable_thinking))
+        handler = _create_chat_handler(cls.signature[0], vision_path, bool(enable_thinking), cls.signature[5])
         previous = cls.chat_handler
         cls.chat_handler = handler
         cls.handler_thinking = bool(enable_thinking)
@@ -637,13 +638,14 @@ class _VisionRuntime:
         return True
 
     @staticmethod
-    def _signature(model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking):
+    def _signature(model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking, video_frames=False):
         return (
             str(model_relative_path),
             str(vision_relative_path),
             int(gpu_layers),
             int(n_ctx),
             bool(enable_thinking),
+            bool(video_frames),
         )
 
     @classmethod
@@ -654,6 +656,7 @@ class _VisionRuntime:
         gpu_layers,
         context_length=DEFAULT_CONTEXT_LENGTH,
         enable_thinking=False,
+        video_frames=False,
     ):
         """Load only when the resident model cannot serve this request.
 
@@ -667,7 +670,7 @@ class _VisionRuntime:
         except (TypeError, ValueError):
             n_ctx = DEFAULT_CONTEXT_LENGTH
         signature = cls._signature(
-            model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking
+            model_relative_path, vision_relative_path, gpu_layers, n_ctx, enable_thinking, video_frames
         )
         if cls.llm is not None and cls.signature == signature:
             cls.swap_thinking(enable_thinking)
@@ -678,6 +681,7 @@ class _VisionRuntime:
             gpu_layers,
             n_ctx,
             enable_thinking,
+            video_frames,
         )
 
     @classmethod
@@ -1254,6 +1258,44 @@ class H3SaveImage:
         return {"ui": {"images": results}}
 
 
+def _h3_video_refs(inputs, seconds):
+    # Mirror nodes_minimax_h3: align output up, clip each reference down,
+    # then sample at 2 fps from the 24 fps IMAGE batch.
+    limit = max(5, round(seconds * 24))
+    limit += (5 - limit) % 17
+    videos, audios = [], []
+    for slot in range(1, 4):
+        frames = inputs.get(f"Video {slot}")
+        sound = inputs.get(f"Video Audio {slot}")
+        if frames is None:
+            if sound is not None:
+                raise ValueError(f"Video Audio {slot} 需要同编号 Video {slot}。独立音频请接 Audio。")
+            continue
+        if getattr(frames, "ndim", 0) != 4 or frames.shape[-1] not in (3, 4):
+            raise ValueError(f"Video {slot} 需要 IMAGE 图像序列 [帧数, 高, 宽, 通道]，请先解码视频。")
+        n = min(limit, frames.shape[0])
+        if n < 5:
+            raise ValueError(f"Video {slot} 需要至少 5 帧，参考帧率 24 fps。")
+        n -= (n - 5) % 17
+        if sound is not None:
+            audios.append(sound)
+        videos.append((frames[:n:12], len(audios) if sound is not None else None))
+    audios.extend(inputs[f"Audio {i}"] for i in range(1, 4) if inputs.get(f"Audio {i}") is not None)
+    return videos, audios
+
+
+def _append_h3_frames(content, videos):
+    total = sum(len(frames) for frames, _ in videos)
+    size = 384 if total <= 12 else 256 if total <= 32 else 168
+    for index, (frames, audio) in enumerate(videos, 1):
+        pair = f"配套原声为 <Audio {audio}>。" if audio else ""
+        content.append({"type": "text", "text": f"以下是 <Video {index}> 的连续采样帧，不是独立图片。{pair}"})
+        for k, frame in enumerate(frames):
+            content.append({"type": "text", "text": f"{k / 2:.1f}s"})
+            content.append({"type": "image_url", "image_url": {
+                "url": _tensor_to_data_url(frame[..., :3], max_size=size)}})
+
+
 class Qwen36MultiImageH3ChinesePrompt:
     @classmethod
     def INPUT_TYPES(cls):
@@ -1336,7 +1378,8 @@ class Qwen36MultiImageH3ChinesePrompt:
             },
             "optional": {
                 **{f"Image {index}": ("IMAGE",) for index in range(1, 10)},
-                **{f"Video {index}": ("VIDEO",) for index in range(1, 4)},
+                **{f"Video {index}": ("IMAGE", {"tooltip": "参考视频帧序列，24 fps，建议 2–15 秒，至少 5 帧"}) for index in range(1, 4)},
+                **{f"Video Audio {index}": ("AUDIO", {"tooltip": "同编号视频的原声"}) for index in range(1, 4)},
                 **{f"Audio {index}": ("AUDIO",) for index in range(1, 4)},
             },
         }
@@ -1358,26 +1401,29 @@ class Qwen36MultiImageH3ChinesePrompt:
         generation_type = _input_value(inputs, "Generation Type", "生成类型", "Auto Detect")
         if not online_source and (model_name == "未找到语言模型" or vision_name == "未找到视觉模型"):
             raise FileNotFoundError("请将 GGUF 语言模型和对应 mmproj 视觉模型放入 models/LLM。")
-        images = _collect_images(inputs, allow_empty=generation_type in {"自动判别", "文生视频", "Auto Detect", "Text-to-Video"})
-        videos = [inputs.get(f"Video {index}") for index in range(1, 4) if inputs.get(f"Video {index}") is not None]
-        audios = [inputs.get(f"Audio {index}") for index in range(1, 4) if inputs.get(f"Audio {index}") is not None]
+        duration = _input_value(inputs, "Video Duration", "视频时长", 10.0)
+        videos, audios = _h3_video_refs(inputs, duration)
+        images = _collect_images(inputs, allow_empty=True)
         media_tags = ""
         if videos:
             media_tags += "\n已连接视频输入：" + ", ".join(f"<Video {index}>" for index in range(1, len(videos) + 1)) + "。必须使用这些标签，不得写成 Picture。"
         if audios:
-            media_tags += "\n已连接音频输入：" + ", ".join(f"<Audio {index}>" for index in range(1, len(audios) + 1)) + "。必须使用这些标签，不得写成 Picture N/A。音频用于用户指定的对白、语音、歌词和节奏。"
-        # With no reference image, automatic mode is a true text-to-video task.
-        if not images and generation_type in {"自动判别", "Auto Detect"}:
+            media_tags += "\n已连接音频输入：" + ", ".join(f"<Audio {index}>" for index in range(1, len(audios) + 1)) + "。必须使用这些标签，不得写成 Picture N/A。视频配套原声先编号，独立音频随后编号。只提供音频标签，请依据用户描述使用，不要猜测音频内容。"
+        # A single image may be an identity/style reference rather than the
+        # opening frame. Auto with images keeps Ref2VA; users can explicitly
+        # select Image-to-Video when the image really is the first frame.
+        if not (images or videos or audios) and generation_type in {"自动判别", "Auto Detect"}:
             generation_type = "Text-to-Video"
         # 正文模式和全参考模式的字段结构不同：正文用官方三段式，全参考才用六段式。
         sections = _sections_for(generation_type)
         system_prompt = BASE_SYSTEM_PROMPT if tuple(sections) == BASE_SECTION_NAMES else SYSTEM_PROMPT
         body_section = _body_section(sections)
-        if generation_type in {"图生视频", "首尾帧生成", "尾帧生成", "多参考生成", "Image-to-Video", "First/Last Frame", "Last Frame", "Multi-Reference"} and not images:
+        if generation_type in {"多参考生成", "Multi-Reference"} and not (images or videos or audios):
+            raise ValueError("多参考生成需要参考图片、视频或音频。")
+        if generation_type in {"图生视频", "首尾帧生成", "尾帧生成", "Image-to-Video", "First/Last Frame", "Last Frame"} and not images:
             raise ValueError(f"生成类型“{generation_type}”至少需要输入一张参考图片。")
         if generation_type in {"首尾帧生成", "First/Last Frame"} and len(images) < 2:
             raise ValueError("首尾帧生成至少需要输入两张图片，分别作为首帧和尾帧。")
-        duration = _input_value(inputs, "Video Duration", "视频时长", 10.0)
         aspect_ratio = _input_value(inputs, "Aspect Ratio", "画面比例", "16:9")
         generation_instruction = GENERATION_TYPE_INSTRUCTIONS.get(
             generation_type, GENERATION_TYPE_INSTRUCTIONS["自动判别"]
@@ -1400,6 +1446,7 @@ class Qwen36MultiImageH3ChinesePrompt:
                 "正文描述一律用简体中文；仅对白、歌词和画面内文字保留其原本语言。"
             )
         description = _input_value(inputs, "Description", "简单描述", "").strip() or (
+            "结合参考视频的动作和镜头变化生成提示词。" if videos else
             "根据文字描述创作连贯、自然、有电影感的视频。" if not images
             else "根据参考图片创作连贯、自然、有电影感的视频。"
         )
@@ -1411,7 +1458,7 @@ class Qwen36MultiImageH3ChinesePrompt:
             f"\n指定创意技能：{creative_skill}\n创意技能要求：{creative_instruction}"
         )
         content = [{"type": "text", "text": analysis_request}]
-        if not images:
+        if not (images or videos or audios):
             content[0]["text"] += "\n当前没有任何参考图片，这是纯文生视频任务；请只依据文字描述规划镜头，不要虚构图片内容。"
         for index, image in enumerate(images, start=1):
             content.append({"type": "text", "text": f"下一张参考图片是 <Picture {index}>。"})
@@ -1421,6 +1468,7 @@ class Qwen36MultiImageH3ChinesePrompt:
                     "image_url": {"url": _tensor_to_data_url(image)},
                 }
             )
+        _append_h3_frames(content, videos)
         if videos or audios:
             content.append({"type": "text", "text": "媒体引用规则：严格按连接顺序使用 <Picture N>、<Video N>、<Audio N>。不要把音频或视频写成 <Picture N/A>。用户提到的音频/视频必须在 subject_definitions、summary 或镜头描述中明确引用。"})
 
@@ -1435,7 +1483,7 @@ class Qwen36MultiImageH3ChinesePrompt:
             )
         else:
             llm = _VisionRuntime.load(
-                model_name, vision_name, gpu_layers, context_length, enable_thinking
+                model_name, vision_name, gpu_layers, context_length, enable_thinking, video_frames=bool(videos)
             )
         try:
             analysis_messages = [
@@ -1456,11 +1504,11 @@ class Qwen36MultiImageH3ChinesePrompt:
 
             final_request = (
                 f"目标视频总时长：{duration:g} 秒\n目标画面比例：{aspect_ratio}\n"
-                f"指定生成类型：{generation_type}\n生成类型要求：{generation_instruction}\n"
+                f"指定生成类型：{generation_type}\n生成类型要求：{generation_instruction}{media_tags}\n"
                 f"指定创意技能：{creative_skill}\n创意技能要求：{creative_instruction}\n"
                 f"用户的简单描述：{description}\n\n"
                 "长度原则：以清楚表达用户需求为准，保持自然、适中的篇幅；不要为了满足字数、镜头数量或技能模板而强行扩写、堆砌细节或重复内容。\n\n"
-                "下面是已经根据全部参考图片完成的内部视觉分析和分镜策划。充分使用其中的具体视觉细节，"
+                "下面是已经根据全部参考素材完成的内部视觉分析和分镜策划。充分使用其中的具体视觉细节，"
                 "但不要在最终输出中提及‘分析’或‘资料’：\n\n"
                 f"{visual_plan}\n\n"
                 + (

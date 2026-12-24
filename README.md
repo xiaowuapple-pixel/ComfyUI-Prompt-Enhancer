@@ -1,5 +1,7 @@
 # Prompt Enhancer
 
+**H3 Prompt 视频参考**　将视频解码为 24 fps 的 IMAGE 帧批次，再连接 Video 1–3，每路至少 5 帧。旧工作流的 VIDEO 连线需要重新连接。节点每秒采样两帧交给视觉模型，在线模式会将采样帧发送给所选服务。Video Audio 1–3 对应同编号视频原声，Audio 1–3 用于独立音频。音频仅提供引用标签，不分析声音。
+
 在 **LittleAi ToolBox** 菜单中可找到 H3 Save Image、Release Text Encoder (VRAM)、Qwen 音色设计（文字 / 图像）和 RTX Image Super Resolution (RGBA)。
 
 一个 ComfyUI 提示词增强节点包，覆盖三条线：
